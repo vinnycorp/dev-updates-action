@@ -28,6 +28,10 @@ inputs:
       Do not mention file paths, function names, class names, or internal architecture.
       Do not mention specific technologies, databases, or infrastructure details.
       Write as if announcing to end users who do not know the codebase.
+  dev_status_file:
+    description: 'Optional Markdown status from a trusted caller step, appended to the dev digest'
+    required: false
+    default: ''
   dev_rules:
     description: 'Instructions for developer summaries (detailed, technical)'
     required: false
@@ -248,9 +252,13 @@ runs:
       env:
         COMMITS: ${{ steps.range.outputs.commit_count }}
         LINEAR_COUNT: ${{ steps.linear.outputs.major_count || '0' }}
+        DEV_STATUS_FILE: ${{ inputs.dev_status_file }}
       run: |
         if (( COMMITS > 0 || LINEAR_COUNT > 0 )); then
           echo "send=true" >> "$GITHUB_OUTPUT"
+        elif [[ -n "$DEV_STATUS_FILE" && -s "$DEV_STATUS_FILE" ]]; then
+          echo "send=true" >> "$GITHUB_OUTPUT"
+          echo "status_only=true" >> "$GITHUB_OUTPUT"
         else
           echo "send=false" >> "$GITHUB_OUTPUT"
         fi
@@ -261,9 +269,13 @@ runs:
       env:
         COMMITS: ${{ steps.range.outputs.commit_count }}
         FILES: ${{ steps.range.outputs.files_changed }}
+        DEV_STATUS_FILE: ${{ inputs.dev_status_file }}
       run: |
         echo "Dry run: $COMMITS commit(s), $FILES file(s). No email or cursor advancement." >> "$GITHUB_STEP_SUMMARY"
         if [[ -f /tmp/linear-preview.md ]]; then cat /tmp/linear-preview.md >> "$GITHUB_STEP_SUMMARY"; fi
+        if [[ -n "$DEV_STATUS_FILE" && -s "$DEV_STATUS_FILE" ]]; then
+          cat -- "$DEV_STATUS_FILE" >> "$GITHUB_STEP_SUMMARY"
+        fi
 
     - name: Detect required modes
       if: steps.activity.outputs.send == 'true' && inputs.dry_run != 'true'
@@ -278,7 +290,7 @@ runs:
         echo "has_community=$([[ $HAS_COMMUNITY -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
     - name: Check required secrets
-      if: steps.activity.outputs.send == 'true' && inputs.dry_run != 'true'
+      if: steps.activity.outputs.send == 'true' && inputs.dry_run != 'true' && (steps.activity.outputs.status_only != 'true' || steps.modes.outputs.has_community == 'true')
       shell: bash
       run: |
         if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
@@ -292,7 +304,12 @@ runs:
       env:
         HAS_DEV: ${{ steps.modes.outputs.has_dev }}
         HAS_COMMUNITY: ${{ steps.modes.outputs.has_community }}
+        STATUS_ONLY: ${{ steps.activity.outputs.status_only }}
       run: |
+        if [[ "$STATUS_ONLY" == "true" && "$HAS_DEV" == "true" && "$HAS_COMMUNITY" == "false" ]]; then
+          printf '**Dev Updates - %s**\n' "$(date '+%d %B %Y')" > /tmp/summary_dev.md
+          exit 0
+        fi
         BEFORE="${{ steps.range.outputs.before }}"
         AFTER="${{ steps.range.outputs.after }}"
 
@@ -347,6 +364,17 @@ runs:
         fi
         if [[ "$FAILED" == "true" ]]; then
           exit 1
+        fi
+
+    - name: Append caller status to the dev summary
+      if: steps.activity.outputs.send == 'true' && inputs.dry_run != 'true' && steps.modes.outputs.has_dev == 'true' && inputs.dev_status_file != ''
+      shell: bash
+      env:
+        DEV_STATUS_FILE: ${{ inputs.dev_status_file }}
+      run: |
+        if [[ -s "$DEV_STATUS_FILE" ]]; then
+          printf '\n\n' >> /tmp/summary_dev.md
+          cat -- "$DEV_STATUS_FILE" >> /tmp/summary_dev.md
         fi
 
     - name: Install uv
